@@ -1,0 +1,29 @@
+# Builds the lab APK unsigned on a GitHub runner; the keystore stays on the
+# operator's machine and the APK is signed there before it is installed.
+# This repository holds only this workflow and lab.patch: the build starts from
+# upstream v1.2 and applies the patch.
+name: lab-apk
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch upstream v1.2
+        run: git clone --depth 1 --branch v1.2 https://github.com/PlanetBlindTech/Fasih-Android.git src
+      - name: Apply the lab patch
+        run: cd src && git apply --verbose ../lab.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build the unsigned release APK
+        run: cd src && ./gradlew --no-daemon :app:assembleRelease -Pfast
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fasih-1.2-lab-unsigned
+          path: src/app/build/outputs/apk/github/release/*.apk
+          if-no-files-found: error
