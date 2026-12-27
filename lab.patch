@@ -1,0 +1,370 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index b010b84..3cf8727 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -18,11 +18,11 @@ android {
+     compileSdk rootProject.ext.fasihCompileSdk
+ 
+     defaultConfig {
+-        applicationId 'org.pbt.fasih'
++        applicationId 'org.pbt.fasih.lab'
+         minSdk rootProject.ext.fasihMinSdk
+         targetSdk rootProject.ext.fasihTargetSdk
+         versionCode 96
+-        versionName '1.2'
++        versionName '1.2-lab'
+         ndk {
+             abiFilters 'armeabi-v7a', 'arm64-v8a'
+         }
+diff --git a/app/src/main/java/org/pbt/fasih/GeneralSettingsHelper.java b/app/src/main/java/org/pbt/fasih/GeneralSettingsHelper.java
+index 0e65a5f..eced6dc 100644
+--- a/app/src/main/java/org/pbt/fasih/GeneralSettingsHelper.java
++++ b/app/src/main/java/org/pbt/fasih/GeneralSettingsHelper.java
+@@ -38,8 +38,10 @@ public final class GeneralSettingsHelper {
+         SettingsBinder.bindSwitch(activity, R.id.switch_rate_boost, prefs, "rate_boost", false, changed);
+         SettingsBinder.bindSlider(activity, R.id.seek_pitch, prefs, "language.ara.pitch_int", 50, "language.ara.pitch", 50, changed);
+         SettingsBinder.bindSlider(activity, R.id.seek_volume, prefs, "language.ara.volume_int", 100, "language.ara.volume", 0, changed);
+-        SettingsBinder.bindScreenReaderControl(activity, R.id.switch_allow_screen_reader_rate_pitch, prefs,
+-                "allow_screen_reader_rate_pitch", changed);
++        SettingsBinder.bindScreenReaderAxis(activity, R.id.switch_allow_screen_reader_rate, prefs,
++                "allow_screen_reader_rate", "allow_screen_reader_rate_pitch", R.id.card_seek_speed, changed);
++        SettingsBinder.bindScreenReaderAxis(activity, R.id.switch_allow_screen_reader_pitch, prefs,
++                "allow_screen_reader_pitch", "allow_screen_reader_rate_pitch", R.id.card_seek_pitch, changed);
+         ConsonantRepairHelper.setupCard(activity);
+         PieceLimit.bind(activity);
+         BatteryOptimizationHelper.bind(activity);
+@@ -67,7 +69,8 @@ public final class GeneralSettingsHelper {
+ 
+     /** Settings each voice has of its own while "independent settings for each voice" is on. */
+     private static final int[] VOICE_TUNABLE = {
+-            R.id.switch_allow_screen_reader_rate_pitch, R.id.card_seek_speed, R.id.card_seek_pitch,
++            R.id.switch_allow_screen_reader_rate, R.id.switch_allow_screen_reader_pitch,
++            R.id.card_seek_speed, R.id.card_seek_pitch,
+             R.id.seek_volume, R.id.seek_high_pass, R.id.card_advanced_settings,
+             R.id.switch_use_48khz, R.id.switch_boost_volume,
+     };
+@@ -116,10 +119,10 @@ public final class GeneralSettingsHelper {
+                 setCardVisible(activity, id, true);
+             }
+         }
+-        CompoundButton allow = activity.findViewById(R.id.switch_allow_screen_reader_rate_pitch);
+-        boolean showRateAndPitch = allow == null || !allow.isChecked();
+-        setCardVisible(activity, R.id.card_seek_speed, showRateAndPitch);
+-        setCardVisible(activity, R.id.card_seek_pitch, showRateAndPitch);
++        CompoundButton allowRate = activity.findViewById(R.id.switch_allow_screen_reader_rate);
++        CompoundButton allowPitch = activity.findViewById(R.id.switch_allow_screen_reader_pitch);
++        setCardVisible(activity, R.id.card_seek_speed, allowRate == null || !allowRate.isChecked());
++        setCardVisible(activity, R.id.card_seek_pitch, allowPitch == null || !allowPitch.isChecked());
+         FasihQualityHelper.updateGeneralSettingsCard(activity);
+         SettingsActivityHelper.updateSecondaryVisibility(activity);
+     }
+diff --git a/app/src/main/java/org/pbt/fasih/MyApplication.java b/app/src/main/java/org/pbt/fasih/MyApplication.java
+index 279cc7e..d890869 100644
+--- a/app/src/main/java/org/pbt/fasih/MyApplication.java
++++ b/app/src/main/java/org/pbt/fasih/MyApplication.java
+@@ -33,6 +33,7 @@ public final class MyApplication extends Application {
+             try {
+                 step("unfinished installations", () -> AssetExtractor.removeLeftovers(this, startedNanos, startedMillis));
+                 step("unfinished downloads", () -> LeftoverFiles.sweep(this, startedMillis));
++                step("voice import cleanup", () -> VoiceImportStorage.cleanAbandoned(getNoBackupFilesDir(), getCacheDir()));
+                 AssetExtractor.copyAssets(this);
+                 removeOldFiles();
+                 DictionaryManager.loadDefault(this);
+diff --git a/app/src/main/java/org/pbt/fasih/SettingsBinder.java b/app/src/main/java/org/pbt/fasih/SettingsBinder.java
+index e86415a..c4b5d64 100644
+--- a/app/src/main/java/org/pbt/fasih/SettingsBinder.java
++++ b/app/src/main/java/org/pbt/fasih/SettingsBinder.java
+@@ -82,6 +82,45 @@ final class SettingsBinder {
+         });
+     }
+ 
++    /**
++     * One axis of the screen-reader permission: the switch hides only its own slider, and the
++     * combined key older parts read stays the answer for both axes together.
++     */
++    static void bindScreenReaderAxis(final Activity activity, int viewId, final SharedPreferences prefs,
++                                     final String key, final String legacyKey, int sliderCard, final Runnable onChange) {
++        CompoundButton toggle = activity.findViewById(viewId);
++        if (toggle == null) {
++            return;
++        }
++        boolean allowed = prefs.getBoolean(key, prefs.getBoolean(legacyKey, true));
++        if (!prefs.contains(key)) {
++            prefs.edit().putBoolean(key, allowed).apply();
++        }
++        toggle.setChecked(allowed);
++        showCard(activity, sliderCard, !allowed);
++        toggle.setOnCheckedChangeListener((button, checked) -> {
++            prefs.edit().putBoolean(key, checked)
++                    .putBoolean(legacyKey, prefs.getBoolean("allow_screen_reader_rate", true)
++                            && prefs.getBoolean("allow_screen_reader_pitch", true))
++                    .apply();
++            showCard(activity, sliderCard, !checked);
++            onChange.run();
++        });
++    }
++
++    /** Shows or hides the card that holds {@code viewId}. */
++    private static void showCard(Activity activity, int viewId, boolean visible) {
++        View view = activity.findViewById(viewId);
++        View card = view;
++        while (card != null && !(card instanceof com.google.android.material.card.MaterialCardView)) {
++            card = card.getParent() instanceof View ? (View) card.getParent() : null;
++        }
++        View target = card != null ? card : view;
++        if (target != null) {
++            target.setVisibility(visible ? View.VISIBLE : View.GONE);
++        }
++    }
++
+     private static void showRateAndPitch(Activity activity, boolean visible) {
+         int visibility = visible ? View.VISIBLE : View.GONE;
+         View speed = activity.findViewById(R.id.card_seek_speed);
+diff --git a/app/src/main/java/org/pbt/fasih/VoiceCustomizationHelper.java b/app/src/main/java/org/pbt/fasih/VoiceCustomizationHelper.java
+index 54ff926..bf9cf87 100644
+--- a/app/src/main/java/org/pbt/fasih/VoiceCustomizationHelper.java
++++ b/app/src/main/java/org/pbt/fasih/VoiceCustomizationHelper.java
+@@ -43,19 +43,34 @@ public final class VoiceCustomizationHelper {
+     public static void syncSettings(Context context) {
+     }
+ 
+-    private static boolean screenReaderControlsRateAndPitch(Context context) {
++    /**
++     * Whether the screen reader sets one axis. Each axis has its own switch; the combined key of
++     * older versions is the default until the switch has been set.
++     */
++    static boolean allowScreenReader(Context context, String key) {
+         if (context != null) {
+             try {
+-                return PreferenceManager.getDefaultSharedPreferences(context).getBoolean("allow_screen_reader_rate_pitch", true);
++                android.content.SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++                return prefs.getBoolean(key, prefs.getBoolean("allow_screen_reader_rate_pitch", true));
+             } catch (Throwable ignored) {
+             }
+         }
+         return true;
+     }
+ 
++    /** The screen reader's speed, or the app's own when the pitch switch alone is on. */
++    static boolean screenReaderControlsRate(Context context) {
++        return allowScreenReader(context, "allow_screen_reader_rate");
++    }
++
++    /** The screen reader's pitch, or the voice's own pitch when the speed switch alone is on. */
++    static boolean screenReaderControlsPitch(Context context) {
++        return allowScreenReader(context, "allow_screen_reader_pitch");
++    }
++
+     /** The screen reader's rate when it controls the rate, else the app's; limited to 0.2–8. */
+     public static double calculatePrimaryRate(Context context, double appRate, double requestRate) {
+-        double rate = screenReaderControlsRateAndPitch(context) ? requestRate : appRate * appRateBoost(context);
++        double rate = screenReaderControlsRate(context) ? requestRate : appRate * appRateBoost(context);
+         return Math.min(8.0, Math.max(0.2, rate));
+     }
+ 
+@@ -74,7 +89,7 @@ public final class VoiceCustomizationHelper {
+ 
+     /** The screen reader's pitch when it controls the pitch, else the app's; limited to 0.3–2.5. */
+     public static double calculatePrimaryPitch(Context context, double appPitch, double requestPitch) {
+-        double pitch = screenReaderControlsRateAndPitch(context) ? requestPitch : appPitch;
++        double pitch = screenReaderControlsPitch(context) ? requestPitch : appPitch;
+         return Math.min(2.5, Math.max(0.3, pitch));
+     }
+ 
+diff --git a/app/src/main/java/org/pbt/fasih/VoiceImportStorage.java b/app/src/main/java/org/pbt/fasih/VoiceImportStorage.java
+new file mode 100644
+index 0000000..f30e7a2
+--- /dev/null
++++ b/app/src/main/java/org/pbt/fasih/VoiceImportStorage.java
+@@ -0,0 +1,64 @@
++package org.pbt.fasih;
++
++import java.io.File;
++import java.io.IOException;
++import java.util.HashSet;
++import java.util.Set;
++import java.util.UUID;
++import java.util.regex.Pattern;
++
++/** Work for an in-progress voice import, separate from installed data and Android's clearable cache. */
++final class VoiceImportStorage {
++    private static final String WORK_DIR = "voice-import-work";
++    private static final Pattern SESSION = Pattern.compile("session-[0-9a-f-]{36}");
++    private static final Pattern LEGACY = Pattern.compile("voice_import_[0-9]{13}");
++    private static final Set<File> ACTIVE = new HashSet<>();
++
++    private VoiceImportStorage() { }
++
++    static synchronized File create(File noBackupDir) throws IOException {
++        File root = new File(noBackupDir, WORK_DIR).getAbsoluteFile();
++        if (!root.isDirectory() && !root.mkdirs()) throw new IOException("Cannot create voice import work directory");
++        File session = new File(root, "session-" + UUID.randomUUID());
++        if (!session.mkdir()) throw new IOException("Cannot create voice import session");
++        ACTIVE.add(session);
++        return session;
++    }
++
++    static synchronized void release(File stage) {
++        if (stage == null || !ACTIVE.remove(stage)) return;
++        removeTree(stage);
++    }
++
++    /** Called on background startup, after an interrupted import can no longer be active. */
++    static synchronized void cleanAbandoned(File noBackupDir, File cacheDir) {
++        clean(new File(noBackupDir, WORK_DIR).getAbsoluteFile(), SESSION, true);
++        clean(cacheDir.getAbsoluteFile(), LEGACY, false);
++        // Older downloads used this exact private cache folder. Current downloads never use it.
++        removeTree(new File(cacheDir, "voice_dl"));
++    }
++
++    private static void clean(File root, Pattern matcher, boolean keepActive) {
++        File[] children = root.listFiles();
++        if (children == null) return;
++        for (File child : children) {
++            if (matcher.matcher(child.getName()).matches() && (!keepActive || !ACTIVE.contains(child))) {
++                removeTree(child);
++            }
++        }
++    }
++
++    private static void removeTree(File file) {
++        try {
++            // Never recurse through a symlink, including one left by an old unpacker.
++            File fromCanonicalParent = new File(file.getParentFile().getCanonicalFile(), file.getName());
++            if (fromCanonicalParent.equals(file.getCanonicalFile())) {
++                File[] children = file.listFiles();
++                if (children != null) for (File child : children) removeTree(child);
++            }
++            file.delete();
++        } catch (IOException | SecurityException ignored) {
++            // A failed release can be retried by the next startup cleanup.
++        }
++    }
++}
+diff --git a/app/src/main/java/org/pbt/fasih/VoicePackHelper.java b/app/src/main/java/org/pbt/fasih/VoicePackHelper.java
+index 0c92826..4dcc181 100644
+--- a/app/src/main/java/org/pbt/fasih/VoicePackHelper.java
++++ b/app/src/main/java/org/pbt/fasih/VoicePackHelper.java
+@@ -438,6 +438,7 @@ final class VoicePackHelper {
+                 s.close();
+             }
+             if (stage != null) {
++                VoiceImportStorage.release(stage);
+                 VoiceManagerHelper.deleteRecursive(stage);
+             }
+         }
+@@ -487,11 +488,12 @@ final class VoicePackHelper {
+         }
+     }
+ 
+-    private static File newStage(Context context) {
+-        File stage = new File(context.getCacheDir(), "voice_import_" + System.currentTimeMillis());
+-        VoiceManagerHelper.deleteRecursive(stage);
+-        stage.mkdirs();
+-        return stage;
++    /**
++     * An import is staged in the app's own no-backup storage, not in the cache: Android may clear the
++     * cache at any moment, and a half-unpacked pack there also counted as cache rather than app data.
++     */
++    private static File newStage(Context context) throws IOException {
++        return VoiceImportStorage.create(context.getNoBackupFilesDir());
+     }
+ 
+     /** The archive's index when the document is a seekable zip file; null otherwise (read as a stream then). */
+@@ -820,6 +822,7 @@ final class VoicePackHelper {
+             analyzeStage(context, analysis);
+             return analysis;
+         } catch (IOException | RuntimeException e) {
++            VoiceImportStorage.release(stage);
+             VoiceManagerHelper.deleteRecursive(stage);
+             throw e;
+         }
+diff --git a/app/src/main/java/org/pbt/fasih/VoiceSettings.java b/app/src/main/java/org/pbt/fasih/VoiceSettings.java
+index 6260fcf..6bc477e 100644
+--- a/app/src/main/java/org/pbt/fasih/VoiceSettings.java
++++ b/app/src/main/java/org/pbt/fasih/VoiceSettings.java
+@@ -295,16 +295,14 @@ final class VoiceSettings {
+         String id = idOf(null, voice);
+         double rate;
+         double pitch;
+-        if (getBoolean(null, id, ALLOW_SR)) {
+-            rate = requestRate;
+-            pitch = requestPitch;
+-        } else {
+-            rate = (getInt(null, id, RATE) + 50) / 100.0;
+-            if (getBoolean(null, id, RATE_BOOST)) {
+-                rate *= RATE_BOOST_FACTOR;
+-            }
+-            pitch = (getInt(null, id, PITCH) + 50) / 100.0;
++        boolean follow = getBoolean(null, id, ALLOW_SR);
++        boolean followRate = follow && VoiceCustomizationHelper.screenReaderControlsRate(appContext);
++        boolean followPitch = follow && VoiceCustomizationHelper.screenReaderControlsPitch(appContext);
++        rate = followRate ? requestRate : (getInt(null, id, RATE) + 50) / 100.0;
++        if (!followRate && getBoolean(null, id, RATE_BOOST)) {
++            rate *= RATE_BOOST_FACTOR;
+         }
++        pitch = followPitch ? requestPitch : (getInt(null, id, PITCH) + 50) / 100.0;
+         double volume = getInt(null, id, VOLUME) / 100.0 * requestVolume;
+         return new double[]{
+                 Math.min(8.0, Math.max(0.2, rate)),
+diff --git a/app/src/main/res/layout/activity_general_settings.xml b/app/src/main/res/layout/activity_general_settings.xml
+index ad8ddfe..82bd52a 100644
+--- a/app/src/main/res/layout/activity_general_settings.xml
++++ b/app/src/main/res/layout/activity_general_settings.xml
+@@ -45,15 +45,27 @@
+                 app:strokeColor="@color/outline"
+                 app:strokeWidth="1dp">
+                 <com.google.android.material.materialswitch.MaterialSwitch
+-                    android:id="@+id/switch_allow_screen_reader_rate_pitch"
++                    android:id="@+id/switch_allow_screen_reader_rate"
+                     android:layout_width="match_parent"
+                     android:layout_height="wrap_content"
+                     android:checked="true"
+-                    android:paddingBottom="16dp"
+                     android:paddingLeft="20dp"
+                     android:paddingRight="20dp"
+                     android:paddingTop="16dp"
+-                    android:text="@string/allow_screen_reader_rate_pitch"
++                    android:text="@string/allow_screen_reader_rate"
++                    android:textColor="@color/on_surface"
++                    android:textSize="16sp"
++                    android:textStyle="bold" />
++                <com.google.android.material.materialswitch.MaterialSwitch
++                    android:id="@+id/switch_allow_screen_reader_pitch"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:checked="true"
++                    android:paddingBottom="16dp"
++                    android:paddingLeft="20dp"
++                    android:paddingRight="20dp"
++                    android:paddingTop="8dp"
++                    android:text="@string/allow_screen_reader_pitch"
+                     android:textColor="@color/on_surface"
+                     android:textSize="16sp"
+                     android:textStyle="bold" />
+diff --git a/app/src/main/res/values-ar/strings.xml b/app/src/main/res/values-ar/strings.xml
+index 4e190d2..5d1a435 100644
+--- a/app/src/main/res/values-ar/strings.xml
++++ b/app/src/main/res/values-ar/strings.xml
+@@ -67,6 +67,8 @@
+     <string name="voice_secondary">الصوت الثانوي</string>
+     <string name="preprocessing_settings">إعدادات المعالجة المسبقة والتشكيل</string>
+     <string name="diacritize_arabic_title">التشكيل</string>
++    <string name="allow_screen_reader_rate">السماح لقارئ الشاشة بتغيير السرعة</string>
++    <string name="allow_screen_reader_pitch">السماح لقارئ الشاشة بتغيير حِدَّة الصوت</string>
+     <string name="allow_screen_reader_rate_pitch">السماح لقارئات الشاشة بتغيير السرعة والحدة</string>
+     <string name="emoji_voice_dialog_note">إذا أردت تحديد صوت لقراءة الرموز التعبيرية فيجب عليك تعديل إعدادات قارئ الشاشة الذي تستخدمه ليقرأ الرموز التعبيرية باستخدام المحرك وليس باستخدام قواميسه الخاصة.</string>
+     <string name="dict_err_empty_fields">يجب ملء الحقلين.</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 483cad2..0fa1cae 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -67,6 +67,8 @@
+     <string name="voice_secondary">Secondary voice</string>
+     <string name="preprocessing_settings">Text Preprocessing and Diacritization Settings</string>
+     <string name="diacritize_arabic_title">Automatically diacritize Arabic text before speech</string>
++    <string name="allow_screen_reader_rate">Allow the screen reader to change the speed</string>
++    <string name="allow_screen_reader_pitch">Allow the screen reader to change the pitch</string>
+     <string name="allow_screen_reader_rate_pitch">Allow screen readers to control speech rate and pitch</string>
+     <string name="emoji_voice_dialog_note">If you want to select a voice for reading emojis, you must adjust the settings of the screen reader you use so that it reads emojis using the TTS engine rather than its own dictionaries.</string>
+     <string name="dict_err_empty_fields">Both fields must be filled.</string>
